@@ -51,21 +51,21 @@ class ValueNetwork(nn.Module):
 
 
 def run_episode(env, policy):
-    """Plays one episode; returns per-step log-probs and rewards."""
+    """Plays one episode; returns per-step log-probs, rewards, and states."""
     obs, _ = env.reset()
     log_probs, rewards, states = [], [], []
     done = False
     while not done:
-           states.append(
-           torch.as_tensor(obs, dtype=torch.float32)
-           )
-        dist = policy(torch.as_tensor(obs, dtype=torch.float32))
+        state_t = torch.as_tensor(obs, dtype=torch.float32)
+        states.append(state_t)
+        dist = policy(state_t)
         action = dist.sample()
         log_probs.append(dist.log_prob(action))
         obs, reward, terminated, truncated, _ = env.step(action.item())
         rewards.append(reward)
         done = terminated or truncated
     return torch.stack(log_probs), rewards, torch.stack(states)
+
 
 
 def discounted_returns(rewards, gamma):
@@ -94,13 +94,7 @@ def main():
     policy = Policy()
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
     value_net = ValueNetwork()
-
-value_opt = torch.optim.Adam(
-    value_net.parameters(),
-    lr=args.lr
-)
-
-    # TODO 2 (baseline): create a value network V(s) and its own optimiser here.
+    value_opt = torch.optim.Adam(value_net.parameters(), lr=args.lr)
 
     lengths = []
     for ep in range(args.episodes):
@@ -108,23 +102,15 @@ value_opt = torch.optim.Adam(
         returns = discounted_returns(rewards, args.gamma)
 
         if args.baseline:
-             values = value_net(states)
-
-    advantages = returns - values.detach()
-
-    value_loss = nn.functional.mse_loss(
-        values, returns
-    )
-#to train the network
-    value_opt.zero_grad()
-    value_loss.backward()
-    value_opt.step()
-
+            values = value_net(states)
+            advantages = returns - values.detach()
+            value_loss = nn.functional.mse_loss(values, returns)
+            value_opt.zero_grad()
+            value_loss.backward()
+            value_opt.step()
         else:
-            # Normalising returns is a crude baseline; try removing it and compare.
             advantages = (returns - returns.mean()) / (returns.std() + 1e-8)
 
-        # Policy-gradient loss: -sum_t log pi(a_t|s_t) * A_t
         loss = -(log_probs * advantages).sum()
         opt.zero_grad()
         loss.backward()
@@ -133,6 +119,9 @@ value_opt = torch.optim.Adam(
         lengths.append(len(rewards))
         if (ep + 1) % 50 == 0:
             print(f"episode {ep + 1:4d}  mean length (last 50): {np.mean(lengths[-50:]):6.1f}")
+
+    if args.save_lengths is not None:
+        np.save(args.save_lengths, np.asarray(lengths))
 
     if plt is not None:
         plt.plot(lengths, alpha=0.4, label="episode length")
@@ -144,7 +133,6 @@ value_opt = torch.optim.Adam(
         plt.title("REINFORCE on CartPole-v1" + (" + baseline" if args.baseline else ""))
         plt.savefig("cartpole_curve.png", dpi=120, bbox_inches="tight")
         print("saved cartpole_curve.png")
-
 
 if __name__ == "__main__":
     main()
